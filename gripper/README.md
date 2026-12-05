@@ -14,12 +14,3 @@ The servo is driven by the EOG Arduino (`eog/eog_stream/eog_stream.ino`, signal 
 Angle 0 is fully closed and 180 is fully open (servo pulse 400 to 1500 us).
 For each bead size the gripper closes slowly to a measured hold angle, so it grips without crushing.
 
-| Bead size | Hold angle |
-|---|---|
-| Small | TODO |
-| Medium | TODO |
-| Large | TODO |
-
-## Files
-
-TODO: add the final CAD files (STEP / STL), photos and print settings here.
