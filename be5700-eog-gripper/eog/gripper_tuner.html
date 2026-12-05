@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gripper Tuner</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0da;
+    --accent: #2f6fdb; --open: #1f9d63; --warn: #c2410c; --track: #e9e7e1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151517; --card: #1f1f23; --ink: #f2f2f4; --muted: #9a9aa2; --line: #2e2e34;
+            --accent: #6a9cff; --open: #3ccf8e; --warn: #ff8a4c; --track: #2c2c32; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+           padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.open { background: var(--open); border-color: var(--open); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); display: inline-block; }
+  .dot.on { background: var(--open); }
+  .now { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 16px; margin-bottom: 12px; }
+  .card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .name { font-weight: 600; min-width: 96px; }
+  .val { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+  input[type=range] { flex: 1 1 220px; accent-color: var(--accent); height: 28px; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin: -2px 0 0 108px; }
+  pre { background: var(--track); border-radius: 8px; padding: 12px; overflow-x: auto; margin: 8px 0 0;
+        font: 13px/1.5 ui-monospace, Menlo, monospace; }
+  #log { height: 110px; overflow-y: auto; white-space: pre-wrap; }
+  .warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gripper Tuner</h1>
+  <p class="sub">Live position control for the iris gripper. Needs <b>gripper_jog.ino</b> on the Arduino, Chrome or Edge, and the Arduino Serial Monitor closed.</p>
+
+  <div class="bar">
+    <button id="connect" class="primary">Connect Arduino</button>
+    <span><span id="dot" class="dot"></span> <span id="status">not connected</span></span>
+    <span class="now" id="now">position: ?</span>
+  </div>
+
+  <div class="bar">
+    <button id="openBtn" class="open" disabled>OPEN (max)</button>
+    <button id="stepDown" disabled>close 1°</button>
+    <button id="stepUp" disabled>open 1°</button>
+    <span class="hint" style="margin:0">Angle 0 = fully closed, 180 = fully open</span>
+  </div>
+
+  <div id="cards"></div>
+
+  <div class="card">
+    <div class="name">Copy into eog_stream.ino</div>
+    <pre id="code"></pre>
+    <div class="row" style="margin-top:8px">
+      <button id="copy">Copy</button>
+      <span class="hint" id="copied" style="margin:0"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="name">Arduino says</div>
+    <pre id="log"></pre>
+  </div>
+</main>
+
+<script>
+const SIZES = [
+  { key: "open",   name: "Open (max)", def: 180, hint: "How wide it opens. All beads should fit easily." },
+  { key: "large",  name: "Large",      def: 150, hint: "Held firm but not squashed." },
+  { key: "medium", name: "Medium",     def: 110, hint: "Held firm but not squashed." },
+  { key: "small",  name: "Small",      def: 30,  hint: "Held firm but not squashed." },
+];
+let vals = {};
+try { vals = JSON.parse(localStorage.getItem("gripperTuner") || "{}"); } catch (e) {}
+SIZES.forEach(s => { if (typeof vals[s.key] !== "number") vals[s.key] = s.def; });
+function save() { try { localStorage.setItem("gripperTuner", JSON.stringify(vals)); } catch (e) {} }
+
+let port = null, writer = null, active = null, lastAngle = null, pending = null, timer = null;
+const $ = id => document.getElementById(id);
+
+// ---------- UI ----------
+const cards = $("cards");
+SIZES.forEach(s => {
+  const c = document.createElement("div");
+  c.className = "card"; c.id = "card-" + s.key;
+  c.innerHTML = `
+    <div class="row">
+      <span class="name">${s.name}</span>
+      <input type="range" min="0" max="180" step="1" value="${vals[s.key]}" id="r-${s.key}">
+      <span class="val" id="v-${s.key}">${vals[s.key]}</span>
+      <button id="m-${s.key}" disabled>-1</button>
+      <button id="p-${s.key}" disabled>+1</button>
+      <button id="g-${s.key}" class="primary" disabled>${s.key === "open" ? "Go" : "Grip"}</button>
+    </div>
+    <div class="ends"><span>closed 0</span><span>180 open</span></div>
+    <div class="hint">${s.hint} Drag the slider while this card is selected to move the gripper live.</div>`;
+  cards.appendChild(c);
+  const r = $("r-" + s.key);
+  r.addEventListener("input", () => setVal(s.key, +r.value, true));
+  $("m-" + s.key).onclick = () => setVal(s.key, vals[s.key] - 1, true);
+  $("p-" + s.key).onclick = () => setVal(s.key, vals[s.key] + 1, true);
+  $("g-" + s.key).onclick = () => { select(s.key); goto(vals[s.key]); };
+});
+
+function setVal(key, v, move) {
+  v = Math.max(0, Math.min(180, Math.round(v)));
+  vals[key] = v; save();
+  $("r-" + key).value = v; $("v-" + key).textContent = v;
+  renderCode();
+  if (move && port) { select(key); goto(v); }
+}
+function select(key) {
+  active = key;
+  SIZES.forEach(s => $("card-" + s.key).classList.toggle("active", s.key === key));
+}
+function renderCode() {
+  $("code").textContent =
+`const int OPEN_ANGLE = ${vals.open};
+const int CLOSE_ANGLE[3] = {${vals.small}, ${vals.medium}, ${vals.large}};   // {small, medium, large}`;
+}
+renderCode();
+
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("code").textContent); $("copied").textContent = "Copied"; }
+  catch (e) { $("copied").textContent = "Select the text and copy it by hand"; }
+  setTimeout(() => $("copied").textContent = "", 2000);
+};
+$("openBtn").onclick = () => { select("open"); goto(vals.open); };
+$("stepDown").onclick = () => { if (lastAngle !== null) goto(lastAngle - 1); };
+$("stepUp").onclick = () => { if (lastAngle !== null) goto(lastAngle + 1); };
+
+function log(t) {
+  const l = $("log"); l.textContent += t + "\n";
+  l.textContent = l.textContent.split("\n").slice(-60).join("\n");
+  l.scrollTop = l.scrollHeight;
+}
+
+// ---------- Serial ----------
+function goto(angle) {
+  angle = Math.max(0, Math.min(180, Math.round(angle)));
+  lastAngle = angle;
+  $("now").textContent = "target: " + angle + "°";
+  pending = angle;                 // send at most every 80 ms while dragging
+  if (!timer) timer = setTimeout(flush, 0);
+}
+async function flush() {
+  timer = null;
+  if (pending === null || !writer) return;
+  const a = pending; pending = null;
+  try { await writer.write(new TextEncoder().encode(a + "\n")); }
+  catch (e) { log("send failed: " + e.message); }
+  timer = setTimeout(flush, 80);
+}
+
+$("connect").onclick = async () => {
+  if (!("serial" in navigator)) {
+    $("status").innerHTML = '<span class="warn">This browser has no Web Serial. Open this file in Chrome or Edge.</span>';
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) {
+    port = null;
+    $("status").innerHTML = '<span class="warn">' +
+      (/open/i.test(e.message) ? "Port busy: close the Arduino Serial Monitor / Plotter and any Python script." : e.message) + "</span>";
+    return;
+  }
+  writer = port.writable.getWriter();
+  $("dot").classList.add("on");
+  $("status").textContent = "connected (Arduino restarting, 2 s)";
+  setTimeout(() => {
+    $("status").textContent = "connected";
+    document.querySelectorAll("button[disabled]").forEach(b => b.disabled = false);
+    $("connect").disabled = true;
+  }, 2000);
+  readLoop();
+};
+
+async function readLoop() {
+  const dec = new TextDecoderStream();
+  port.readable.pipeTo(dec.writable).catch(() => {});
+  const reader = dec.readable.getReader();
+  let buf = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        log(line);
+        const m = line.match(/^at angle (-?\d+)/);
+        if (m) $("now").textContent = "position: " + m[1] + "°";
+      }
+    }
+  } catch (e) { log("disconnected: " + e.message); }
+  $("dot").classList.remove("on"); $("status").textContent = "disconnected";
+}
+</script>
+</body>
+</html>
