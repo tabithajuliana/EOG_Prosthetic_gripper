@@ -35,7 +35,7 @@ The project has three modules:
 | Module | What it does | Folder | Owner |
 |---|---|---|---|
 | **Biosensing (EOG)** | Reads eye movements and turns them into gripper commands | [`eog/`](eog) | Tabitha |
-| **Gripper design** | Iris gripper that closes evenly around a bead | [`gripper/`](gripper) | Team |
+| **Gripper design** | Iris gripper that closes evenly around a bead | [`gripper/`](gripper) | Hedwig |
 | **Position control (VR)** | Quest 3 app that locates the bead and moves the arm | [`vr-quest/`](vr-quest) | Tony |
 
 ## 1. EOG biosensing module (Tabitha)
